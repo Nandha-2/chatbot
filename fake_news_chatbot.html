@@ -1,0 +1,1301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VERITY — Fake News Detection</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@300;400;500;600&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet" />
+<style>
+/* ── Reset & Tokens ─────────────────────────────────────────── */
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+  --ink:      #0d0d14;
+  --paper:    #13131f;
+  --surface:  #1a1a2e;
+  --lift:     #212138;
+  --rim:      #2e2e50;
+  --dim:      #5a5a8a;
+  --fog:      #8888b8;
+  --snow:     #e8e8f8;
+
+  --real:     #00ffb3;
+  --real-dim: rgba(0,255,179,.12);
+  --fake:     #ff3c5f;
+  --fake-dim: rgba(255,60,95,.12);
+  --warn:     #ffb020;
+  --warn-dim: rgba(255,176,32,.10);
+
+  --glow-real: 0 0 30px rgba(0,255,179,.25);
+  --glow-fake: 0 0 30px rgba(255,60,95,.25);
+
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 20px;
+}
+
+html, body { height: 100%; }
+
+body {
+  background: var(--ink);
+  color: var(--snow);
+  font-family: 'Outfit', sans-serif;
+  font-weight: 300;
+  overflow: hidden;
+  cursor: default;
+}
+
+/* ── Noise texture overlay ──────────────────────────────────── */
+body::before {
+  content: '';
+  position: fixed; inset: 0; z-index: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+  background-size: 200px 200px;
+  pointer-events: none;
+}
+
+/* ── Scanline animation ─────────────────────────────────────── */
+body::after {
+  content: '';
+  position: fixed; inset: 0; z-index: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0,0,0,.07) 2px,
+    rgba(0,0,0,.07) 4px
+  );
+  pointer-events: none;
+}
+
+/* ── Layout shell ───────────────────────────────────────────── */
+.shell {
+  position: relative; z-index: 1;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-template-columns: 260px 1fr;
+  grid-template-areas:
+    "header header"
+    "side   chat"
+    "side   input";
+  height: 100vh;
+}
+
+/* ── Header ─────────────────────────────────────────────────── */
+header {
+  grid-area: header;
+  border-bottom: 1px solid var(--rim);
+  background: rgba(13,13,20,.9);
+  backdrop-filter: blur(16px);
+  padding: 0 28px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.wordmark {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 2rem;
+  letter-spacing: 4px;
+  background: linear-gradient(90deg, var(--real) 0%, #60c8ff 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  line-height: 1;
+  filter: drop-shadow(0 0 12px rgba(0,255,179,.4));
+}
+
+.tagline {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .62rem;
+  color: var(--dim);
+  letter-spacing: 2.5px;
+  text-transform: uppercase;
+  border-left: 1px solid var(--rim);
+  padding-left: 20px;
+}
+
+.header-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.live-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .65rem;
+  letter-spacing: 1.5px;
+  color: var(--real);
+  background: var(--real-dim);
+  border: 1px solid rgba(0,255,179,.25);
+  padding: 5px 12px;
+  border-radius: 20px;
+}
+
+.pulse-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--real);
+  animation: blink 1.8s ease-in-out infinite;
+}
+
+@keyframes blink {
+  0%,100% { opacity: 1; box-shadow: 0 0 6px var(--real); }
+  50%      { opacity: .3; box-shadow: none; }
+}
+
+.api-btn {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .65rem;
+  letter-spacing: 1px;
+  color: var(--fog);
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  padding: 5px 14px;
+  border-radius: 20px;
+  cursor: pointer;
+  transition: all .2s;
+}
+.api-btn:hover { border-color: var(--real); color: var(--real); }
+
+/* ── Sidebar ─────────────────────────────────────────────────── */
+aside {
+  grid-area: side;
+  border-right: 1px solid var(--rim);
+  background: rgba(19,19,31,.6);
+  backdrop-filter: blur(10px);
+  padding: 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+aside::-webkit-scrollbar { display: none; }
+
+.side-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .58rem;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin-bottom: 10px;
+}
+
+/* endpoint config */
+.endpoint-box {
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-md);
+  padding: 14px;
+}
+
+.endpoint-box label {
+  display: block;
+  font-size: .68rem;
+  color: var(--fog);
+  margin-bottom: 6px;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.endpoint-box input {
+  width: 100%;
+  background: var(--lift);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  color: var(--snow);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .72rem;
+  outline: none;
+  transition: border-color .2s;
+}
+.endpoint-box input:focus { border-color: rgba(0,255,179,.4); }
+
+.connect-btn {
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px;
+  background: linear-gradient(135deg, rgba(0,255,179,.15), rgba(96,200,255,.1));
+  border: 1px solid rgba(0,255,179,.3);
+  border-radius: var(--r-sm);
+  color: var(--real);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .7rem;
+  letter-spacing: 1.5px;
+  cursor: pointer;
+  transition: all .2s;
+}
+.connect-btn:hover { background: rgba(0,255,179,.2); box-shadow: var(--glow-real); }
+
+/* stats */
+.stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.stat {
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-sm);
+  padding: 12px 10px;
+  text-align: center;
+}
+
+.stat-n {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 1.8rem;
+  line-height: 1;
+  letter-spacing: 1px;
+}
+.stat-n.g { color: var(--real); }
+.stat-n.r { color: var(--fake); }
+.stat-n.w { color: var(--warn); }
+.stat-n.b { color: #60c8ff; }
+
+.stat-k {
+  font-size: .6rem;
+  color: var(--dim);
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  margin-top: 3px;
+}
+
+/* legend */
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-sm);
+  font-size: .75rem;
+  margin-bottom: 6px;
+}
+
+.leg-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* model info */
+.info-block {
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-md);
+  padding: 14px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .68rem;
+  color: var(--fog);
+  line-height: 2;
+}
+
+.info-block span { color: var(--snow); }
+
+/* ── Chat area ───────────────────────────────────────────────── */
+.chat {
+  grid-area: chat;
+  overflow-y: auto;
+  padding: 32px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rim) transparent;
+}
+.chat::-webkit-scrollbar { width: 3px; }
+.chat::-webkit-scrollbar-thumb { background: var(--rim); border-radius: 2px; }
+
+/* ── Welcome screen ─────────────────────────────────────────── */
+.welcome {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 20px;
+  animation: riseIn .7s cubic-bezier(.16,1,.3,1) both;
+  padding: 40px 20px;
+}
+
+@keyframes riseIn {
+  from { opacity: 0; transform: translateY(24px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.welcome-glyph {
+  font-size: 52px;
+  filter: drop-shadow(0 0 24px rgba(0,255,179,.5));
+  animation: floatGlyph 4s ease-in-out infinite;
+}
+
+@keyframes floatGlyph {
+  0%,100% { transform: translateY(0); }
+  50%      { transform: translateY(-8px); }
+}
+
+.welcome h1 {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 3rem;
+  letter-spacing: 6px;
+  background: linear-gradient(135deg, #fff 30%, var(--real));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.welcome p {
+  color: var(--fog);
+  max-width: 440px;
+  font-size: .88rem;
+  line-height: 1.8;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.chip {
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: 30px;
+  padding: 7px 16px;
+  font-size: .72rem;
+  font-family: 'JetBrains Mono', monospace;
+  color: var(--fog);
+  cursor: pointer;
+  transition: all .2s;
+  letter-spacing: .5px;
+}
+.chip:hover {
+  border-color: var(--real);
+  color: var(--real);
+  background: var(--real-dim);
+  transform: translateY(-2px);
+}
+
+/* ── Message rows ────────────────────────────────────────────── */
+.msg-row {
+  display: flex;
+  gap: 14px;
+  animation: msgIn .35s cubic-bezier(.16,1,.3,1) both;
+}
+.msg-row.user { flex-direction: row-reverse; }
+
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.avatar {
+  width: 38px; height: 38px;
+  border-radius: var(--r-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.avatar.bot {
+  background: linear-gradient(135deg, rgba(0,255,179,.15), rgba(96,200,255,.12));
+  border: 1px solid rgba(0,255,179,.25);
+}
+
+.avatar.usr {
+  background: rgba(255,60,95,.1);
+  border: 1px solid rgba(255,60,95,.25);
+}
+
+.bubble-wrap { flex: 1; min-width: 0; }
+
+.msg-row.user .bubble-wrap { display: flex; flex-direction: column; align-items: flex-end; }
+
+.bubble {
+  max-width: 680px;
+  padding: 13px 17px;
+  border-radius: var(--r-md);
+  font-size: .86rem;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bubble.bot {
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-top-left-radius: 4px;
+  color: #c8c8e8;
+}
+
+.bubble.usr {
+  background: rgba(96,200,255,.08);
+  border: 1px solid rgba(96,200,255,.18);
+  border-top-right-radius: 4px;
+  color: #b8d4f0;
+}
+
+/* ── Verdict card ────────────────────────────────────────────── */
+.verdict {
+  margin-top: 14px;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  border: 1px solid var(--rim);
+  max-width: 680px;
+  animation: verdictIn .5s cubic-bezier(.16,1,.3,1) both;
+  animation-delay: .1s;
+}
+
+@keyframes verdictIn {
+  from { opacity: 0; transform: scale(.97); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+.verdict-top {
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.verdict-top.real {
+  background: var(--real-dim);
+  border-bottom: 1px solid rgba(0,255,179,.2);
+  box-shadow: var(--glow-real);
+}
+.verdict-top.fake {
+  background: var(--fake-dim);
+  border-bottom: 1px solid rgba(255,60,95,.2);
+  box-shadow: var(--glow-fake);
+}
+.verdict-top.uncertain {
+  background: var(--warn-dim);
+  border-bottom: 1px solid rgba(255,176,32,.2);
+}
+
+.verdict-icon { font-size: 26px; }
+
+.verdict-label {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 1.3rem;
+  letter-spacing: 3px;
+}
+.verdict-label.real { color: var(--real); }
+.verdict-label.fake { color: var(--fake); }
+.verdict-label.uncertain { color: var(--warn); }
+
+.verdict-conf {
+  margin-left: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .72rem;
+  color: var(--fog);
+  text-align: right;
+}
+
+.verdict-conf-n {
+  font-size: 1.4rem;
+  font-weight: 500;
+  display: block;
+}
+.verdict-conf-n.real { color: var(--real); }
+.verdict-conf-n.fake { color: var(--fake); }
+.verdict-conf-n.uncertain { color: var(--warn); }
+
+.verdict-body {
+  background: var(--paper);
+  padding: 16px 20px;
+}
+
+/* confidence bar */
+.conf-bar-wrap { margin-bottom: 14px; }
+.conf-bar-track {
+  height: 4px;
+  background: var(--rim);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.conf-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  animation: barFill .9s cubic-bezier(.16,1,.3,1) both;
+  animation-delay: .2s;
+}
+@keyframes barFill { from { width: 0 !important; } }
+
+.conf-bar-fill.real { background: linear-gradient(90deg, #00cc8c, var(--real)); }
+.conf-bar-fill.fake { background: linear-gradient(90deg, #cc1133, var(--fake)); }
+.conf-bar-fill.uncertain { background: linear-gradient(90deg, #cc8800, var(--warn)); }
+
+/* probability breakdown */
+.prob-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.prob-item {
+  flex: 1;
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  text-align: center;
+}
+.prob-item-n {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 1.5rem;
+  letter-spacing: 1px;
+}
+.prob-item-n.g { color: var(--real); }
+.prob-item-n.r { color: var(--fake); }
+.prob-item-k {
+  font-size: .62rem;
+  color: var(--dim);
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+}
+
+/* signal tags */
+.tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.tag {
+  font-size: .68rem;
+  font-family: 'JetBrains Mono', monospace;
+  padding: 4px 10px;
+  border-radius: 12px;
+  border: 1px solid;
+  letter-spacing: .5px;
+}
+.tag.pos { border-color: rgba(0,255,179,.3); color: var(--real); background: var(--real-dim); }
+.tag.neg { border-color: rgba(255,60,95,.3); color: var(--fake); background: var(--fake-dim); }
+.tag.neu { border-color: rgba(255,176,32,.3); color: var(--warn); background: var(--warn-dim); }
+
+.analysis-text {
+  font-size: .82rem;
+  color: var(--fog);
+  line-height: 1.8;
+  border-top: 1px solid var(--rim);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+
+/* ── Typing indicator ────────────────────────────────────────── */
+.typing {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 13px 17px;
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-md);
+  border-top-left-radius: 4px;
+  width: fit-content;
+}
+
+.t-dot {
+  width: 6px; height: 6px;
+  background: var(--dim);
+  border-radius: 50%;
+  animation: tdot 1.3s ease-in-out infinite;
+}
+.t-dot:nth-child(2) { animation-delay: .18s; }
+.t-dot:nth-child(3) { animation-delay: .36s; }
+
+@keyframes tdot {
+  0%,60%,100% { opacity: .25; transform: scale(.8); }
+  30%         { opacity: 1; transform: scale(1.1); }
+}
+
+/* ── Input zone ──────────────────────────────────────────────── */
+.input-zone {
+  grid-area: input;
+  border-top: 1px solid var(--rim);
+  padding: 16px 36px 20px;
+  background: rgba(13,13,20,.95);
+  backdrop-filter: blur(16px);
+}
+
+.input-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-lg);
+  padding: 12px 16px;
+  transition: border-color .25s, box-shadow .25s;
+}
+.input-wrap:focus-within {
+  border-color: rgba(0,255,179,.35);
+  box-shadow: 0 0 0 3px rgba(0,255,179,.06);
+}
+
+textarea {
+  flex: 1;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--snow);
+  font-family: 'Outfit', sans-serif;
+  font-size: .88rem;
+  line-height: 1.6;
+  resize: none;
+  min-height: 22px;
+  max-height: 160px;
+  font-weight: 300;
+}
+textarea::placeholder { color: var(--dim); }
+
+.send-btn {
+  width: 40px; height: 40px;
+  flex-shrink: 0;
+  border-radius: var(--r-sm);
+  background: linear-gradient(135deg, rgba(0,255,179,.2), rgba(96,200,255,.15));
+  border: 1px solid rgba(0,255,179,.35);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all .2s;
+  color: var(--real);
+}
+.send-btn:hover:not(:disabled) {
+  background: rgba(0,255,179,.25);
+  box-shadow: var(--glow-real);
+  transform: scale(1.05);
+}
+.send-btn:active:not(:disabled) { transform: scale(.95); }
+.send-btn:disabled { opacity: .35; cursor: not-allowed; }
+
+.send-btn svg { width: 16px; height: 16px; }
+
+.hint {
+  text-align: center;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .6rem;
+  color: var(--dim);
+  letter-spacing: 1px;
+  margin-top: 10px;
+}
+
+/* ── Error toast ─────────────────────────────────────────────── */
+.toast {
+  position: fixed;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%) translateY(80px);
+  background: rgba(255,60,95,.15);
+  border: 1px solid rgba(255,60,95,.4);
+  color: var(--fake);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .75rem;
+  padding: 10px 20px;
+  border-radius: 30px;
+  z-index: 200;
+  transition: transform .3s cubic-bezier(.16,1,.3,1), opacity .3s;
+  opacity: 0;
+  pointer-events: none;
+}
+.toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+
+/* ── Config modal ────────────────────────────────────────────── */
+.modal-bg {
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,.8);
+  backdrop-filter: blur(10px);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: fadeIn .25s ease;
+}
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+.modal {
+  background: var(--paper);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-lg);
+  padding: 40px;
+  width: 440px;
+  max-width: 92vw;
+  box-shadow: 0 40px 80px rgba(0,0,0,.7), var(--glow-real);
+  animation: modalPop .35s cubic-bezier(.16,1,.3,1);
+}
+@keyframes modalPop {
+  from { opacity: 0; transform: scale(.9) translateY(20px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.modal-title {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 2rem;
+  letter-spacing: 3px;
+  background: linear-gradient(90deg, var(--real), #60c8ff);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  margin-bottom: 6px;
+}
+
+.modal-sub {
+  font-size: .8rem;
+  color: var(--fog);
+  line-height: 1.75;
+  margin-bottom: 28px;
+}
+
+.modal label {
+  display: block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .68rem;
+  color: var(--fog);
+  letter-spacing: 1px;
+  margin-bottom: 6px;
+}
+
+.modal input {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--rim);
+  border-radius: var(--r-sm);
+  padding: 11px 14px;
+  color: var(--snow);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: .78rem;
+  outline: none;
+  transition: border-color .2s;
+  margin-bottom: 14px;
+}
+.modal input:focus { border-color: rgba(0,255,179,.4); }
+
+.modal-cta {
+  width: 100%;
+  padding: 13px;
+  background: linear-gradient(135deg, rgba(0,255,179,.2), rgba(96,200,255,.15));
+  border: 1px solid rgba(0,255,179,.4);
+  border-radius: var(--r-sm);
+  color: var(--real);
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 1.1rem;
+  letter-spacing: 2px;
+  cursor: pointer;
+  transition: all .2s;
+}
+.modal-cta:hover { background: rgba(0,255,179,.28); box-shadow: var(--glow-real); }
+
+.modal-skip {
+  display: block;
+  text-align: center;
+  margin-top: 12px;
+  font-size: .72rem;
+  font-family: 'JetBrains Mono', monospace;
+  color: var(--dim);
+  cursor: pointer;
+  transition: color .2s;
+}
+.modal-skip:hover { color: var(--fog); }
+
+/* ── Responsive ──────────────────────────────────────────────── */
+@media (max-width: 860px) {
+  .shell {
+    grid-template-columns: 1fr;
+    grid-template-areas: "header" "chat" "input";
+  }
+  aside { display: none; }
+}
+</style>
+</head>
+<body>
+
+<!-- Config modal -->
+<div class="modal-bg" id="configModal">
+  <div class="modal">
+    <div style="font-size:40px;margin-bottom:14px;">⚡</div>
+    <div class="modal-title">Connect Backend</div>
+    <div class="modal-sub">
+      Point VERITY at your running Flask / FastAPI server that loads
+      <code style="color:var(--real);font-size:.78rem">New_Bert_model.pth</code>.
+      The frontend will POST article text to <code style="color:var(--real);font-size:.78rem">/predict</code>
+      and render the BERT classification result.
+    </div>
+
+    <label>BACKEND URL</label>
+    <input id="backendUrl" type="text" value="http://localhost:5000" placeholder="http://localhost:5000" />
+
+    <label>ENDPOINT PATH</label>
+    <input id="endpointPath" type="text" value="/predict" placeholder="/predict" />
+
+    <button class="modal-cta" onclick="saveConfig()">ACTIVATE VERITY</button>
+    <span class="modal-skip" onclick="skipConfig()">Skip — use demo mode (Claude-powered)</span>
+  </div>
+</div>
+
+<!-- Error toast -->
+<div class="toast" id="toast"></div>
+
+<div class="shell">
+  <!-- Header -->
+  <header>
+    <div class="wordmark">VERITY</div>
+    <div class="tagline">BERT · Fake News Detection</div>
+    <div class="header-right">
+      <div class="live-badge"><div class="pulse-dot"></div><span id="modeLabel">CONNECTING</span></div>
+      <button class="api-btn" onclick="document.getElementById('configModal').style.display='flex'">⚙ CONFIG</button>
+    </div>
+  </header>
+
+  <!-- Sidebar -->
+  <aside>
+    <!-- Endpoint -->
+    <div>
+      <div class="side-label">Backend</div>
+      <div class="endpoint-box">
+        <label>URL</label>
+        <input id="sideUrl" type="text" value="http://localhost:5000" />
+        <label>Path</label>
+        <input id="sidePath" type="text" value="/predict" />
+        <button class="connect-btn" onclick="reconnect()">▶ RECONNECT</button>
+      </div>
+    </div>
+
+    <!-- Stats -->
+    <div>
+      <div class="side-label">Session Stats</div>
+      <div class="stats-grid">
+        <div class="stat"><div class="stat-n b" id="sTotal">0</div><div class="stat-k">Analyzed</div></div>
+        <div class="stat"><div class="stat-n r" id="sFake">0</div><div class="stat-k">Fake</div></div>
+        <div class="stat"><div class="stat-n g" id="sReal">0</div><div class="stat-k">Real</div></div>
+        <div class="stat"><div class="stat-n w" id="sUnc">0</div><div class="stat-k">Unclear</div></div>
+      </div>
+    </div>
+
+    <!-- Legend -->
+    <div>
+      <div class="side-label">Legend</div>
+      <div class="legend-row"><div class="leg-dot" style="background:var(--real)"></div><span style="font-size:.75rem">Real — Credible content</span></div>
+      <div class="legend-row"><div class="leg-dot" style="background:var(--fake)"></div><span style="font-size:.75rem">Fake — Misinformation</span></div>
+      <div class="legend-row"><div class="leg-dot" style="background:var(--warn)"></div><span style="font-size:.75rem">Uncertain — Needs review</span></div>
+    </div>
+
+    <!-- Model Info -->
+    <div>
+      <div class="side-label">Model</div>
+      <div class="info-block">
+        arch: <span>BERT-base-uncased</span><br>
+        task: <span>SequenceClassification</span><br>
+        labels: <span>0=Fake · 1=Real</span><br>
+        max_len: <span>256 tokens</span><br>
+        epochs: <span>3</span><br>
+        lr: <span>2e-5 (AdamW)</span><br>
+        batch: <span>16</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Chat -->
+  <div class="chat" id="chat">
+    <div class="welcome" id="welcome">
+      <div class="welcome-glyph">🔬</div>
+      <h1>SUBMIT ARTICLE</h1>
+      <p>
+        Paste any news article, headline, or paragraph below.
+        VERITY sends it to your BERT backend (<code style="color:var(--real)">New_Bert_model.pth</code>)
+        and renders the classification result with confidence scores.
+      </p>
+      <div class="chip-row">
+        <div class="chip" onclick="usePrompt(0)">📰 Sample headline</div>
+        <div class="chip" onclick="usePrompt(1)">🗞 Real news snippet</div>
+        <div class="chip" onclick="usePrompt(2)">⚠️ Suspicious claim</div>
+        <div class="chip" onclick="usePrompt(3)">❓ Ambiguous article</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Input -->
+  <div class="input-zone">
+    <div class="input-wrap">
+      <textarea id="inp" placeholder="Paste news article, headline, or text here…" rows="1"
+        onkeydown="onKey(event)" oninput="grow(this)"></textarea>
+      <button class="send-btn" id="sendBtn" onclick="send()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+        </svg>
+      </button>
+    </div>
+    <div class="hint">ENTER to analyze · SHIFT+ENTER new line · results powered by BERT</div>
+  </div>
+</div>
+
+<script>
+/* ── State ─────────────────────────────────────────────── */
+let cfg = {
+  url: 'http://localhost:5000',
+  path: '/predict',
+  mode: 'backend' // 'backend' | 'demo'
+};
+
+let busy = false;
+const stats = { total:0, fake:0, real:0, unc:0 };
+
+const SAMPLES = [
+  `SHOCKING: Scientists Say Drinking Bleach Cures COVID-19, Big Pharma DOESN'T Want You To Know This Secret Remedy They've Been Hiding For Years!`,
+  `WASHINGTON (Reuters) — The Federal Reserve on Wednesday raised its benchmark interest rate by a quarter of a percentage point, bringing it to the highest level in 22 years as policymakers continue efforts to tame inflation that remains above their 2% target.`,
+  `BREAKING: Secret government documents LEAKED prove that 5G towers are designed to control human minds. Anonymous insiders confirm deep state plot hidden from the public for decades.`,
+  `A new study published in the journal Nature Medicine suggests that moderate coffee consumption may be associated with a reduced risk of certain cardiovascular diseases, though researchers caution that more longitudinal studies are needed before drawing definitive conclusions.`
+];
+
+/* ── Init ──────────────────────────────────────────────── */
+document.addEventListener('DOMContentLoaded', () => {
+  // show modal on load
+});
+
+function saveConfig() {
+  cfg.url  = document.getElementById('backendUrl').value.trim().replace(/\/$/, '');
+  cfg.path = document.getElementById('endpointPath').value.trim();
+  cfg.mode = 'backend';
+  document.getElementById('sideUrl').value = cfg.url;
+  document.getElementById('sidePath').value = cfg.path;
+  document.getElementById('modeLabel').textContent = 'BERT LIVE';
+  document.getElementById('configModal').style.display = 'none';
+}
+
+function skipConfig() {
+  cfg.mode = 'demo';
+  document.getElementById('modeLabel').textContent = 'DEMO MODE';
+  document.getElementById('configModal').style.display = 'none';
+}
+
+function reconnect() {
+  cfg.url  = document.getElementById('sideUrl').value.trim().replace(/\/$/, '');
+  cfg.path = document.getElementById('sidePath').value.trim();
+  cfg.mode = 'backend';
+  document.getElementById('modeLabel').textContent = 'BERT LIVE';
+  toast('Reconnected to ' + cfg.url, false);
+}
+
+/* ── Helpers ───────────────────────────────────────────── */
+function usePrompt(i) { document.getElementById('inp').value = SAMPLES[i]; grow(document.getElementById('inp')); send(); }
+
+function grow(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 160) + 'px';
+}
+
+function onKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+}
+
+function toast(msg, err = true) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.background = err ? 'rgba(255,60,95,.15)' : 'rgba(0,255,179,.1)';
+  t.style.borderColor = err ? 'rgba(255,60,95,.4)' : 'rgba(0,255,179,.3)';
+  t.style.color = err ? 'var(--fake)' : 'var(--real)';
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+function scrollBottom() {
+  const c = document.getElementById('chat');
+  c.scrollTop = c.scrollHeight;
+}
+
+/* ── Render helpers ────────────────────────────────────── */
+function removeWelcome() {
+  const w = document.getElementById('welcome');
+  if (w) w.remove();
+}
+
+function appendMsg(role, text) {
+  removeWelcome();
+  const c = document.getElementById('chat');
+  const row = document.createElement('div');
+  row.className = `msg-row ${role}`;
+
+  const isBot = role === 'bot';
+  row.innerHTML = `
+    <div class="avatar ${isBot ? 'bot' : 'usr'}">${isBot ? '🤖' : '🧑'}</div>
+    <div class="bubble-wrap">
+      <div class="bubble ${isBot ? 'bot' : 'usr'}">${escHtml(text)}</div>
+    </div>
+  `;
+  c.appendChild(row);
+  scrollBottom();
+  return row;
+}
+
+function appendTyping() {
+  removeWelcome();
+  const c = document.getElementById('chat');
+  const row = document.createElement('div');
+  row.className = 'msg-row bot';
+  row.id = 'typingRow';
+  row.innerHTML = `
+    <div class="avatar bot">🤖</div>
+    <div class="bubble-wrap">
+      <div class="typing"><div class="t-dot"></div><div class="t-dot"></div><div class="t-dot"></div></div>
+    </div>
+  `;
+  c.appendChild(row);
+  scrollBottom();
+}
+
+function removeTyping() {
+  const r = document.getElementById('typingRow');
+  if (r) r.remove();
+}
+
+function appendVerdict(data) {
+  // data: { label, confidence, prob_fake, prob_real, signals, analysis }
+  const { label, confidence, prob_fake, prob_real, signals, analysis } = data;
+
+  const cls = label === 'REAL' ? 'real' : label === 'FAKE' ? 'fake' : 'uncertain';
+  const icon = label === 'REAL' ? '✅' : label === 'FAKE' ? '🚨' : '⚠️';
+  const title = label === 'REAL' ? 'VERIFIED REAL' : label === 'FAKE' ? 'DETECTED FAKE' : 'VERDICT UNCERTAIN';
+
+  const tagHtml = (signals || []).map(s => {
+    const c2 = s.type === 'pos' ? 'pos' : s.type === 'neg' ? 'neg' : 'neu';
+    return `<span class="tag ${c2}">${escHtml(s.text)}</span>`;
+  }).join('');
+
+  const conf = Math.round(confidence);
+  const pf   = Math.round((prob_fake || (label==='FAKE' ? confidence : 100-confidence)));
+  const pr   = Math.round((prob_real || (label==='REAL' ? confidence : 100-confidence)));
+
+  const card = document.createElement('div');
+  card.className = 'verdict';
+  card.innerHTML = `
+    <div class="verdict-top ${cls}">
+      <span class="verdict-icon">${icon}</span>
+      <div>
+        <div class="verdict-label ${cls}">${title}</div>
+        <div style="font-size:.68rem;color:var(--fog);font-family:'JetBrains Mono',monospace;margin-top:2px;">BERT classification result</div>
+      </div>
+      <div class="verdict-conf">
+        <span class="verdict-conf-n ${cls}">${conf}%</span>
+        CONFIDENCE
+      </div>
+    </div>
+    <div class="verdict-body">
+      <div class="conf-bar-wrap">
+        <div class="conf-bar-track">
+          <div class="conf-bar-fill ${cls}" style="width:${conf}%"></div>
+        </div>
+      </div>
+      <div class="prob-row">
+        <div class="prob-item">
+          <div class="prob-item-n r">${pf}%</div>
+          <div class="prob-item-k">P(Fake)</div>
+        </div>
+        <div class="prob-item">
+          <div class="prob-item-n g">${pr}%</div>
+          <div class="prob-item-k">P(Real)</div>
+        </div>
+      </div>
+      ${tagHtml ? `<div class="tags-row">${tagHtml}</div>` : ''}
+      ${analysis ? `<div class="analysis-text">${escHtml(analysis)}</div>` : ''}
+    </div>
+  `;
+
+  // attach under last bot bubble
+  const c = document.getElementById('chat');
+  const rows = c.querySelectorAll('.msg-row.bot');
+  const last = rows[rows.length - 1];
+  if (last) last.querySelector('.bubble-wrap').appendChild(card);
+  else c.appendChild(card);
+
+  scrollBottom();
+  updateStats(label);
+}
+
+function updateStats(label) {
+  stats.total++;
+  if (label === 'FAKE') stats.fake++;
+  else if (label === 'REAL') stats.real++;
+  else stats.unc++;
+  document.getElementById('sTotal').textContent = stats.total;
+  document.getElementById('sFake').textContent  = stats.fake;
+  document.getElementById('sReal').textContent  = stats.real;
+  document.getElementById('sUnc').textContent   = stats.unc;
+}
+
+function escHtml(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+/* ── Core send ─────────────────────────────────────────── */
+async function send() {
+  if (busy) return;
+  const inp = document.getElementById('inp');
+  const text = inp.value.trim();
+  if (!text) return;
+
+  busy = true;
+  document.getElementById('sendBtn').disabled = true;
+  inp.value = '';
+  inp.style.height = 'auto';
+
+  appendMsg('user', text);
+  appendTyping();
+
+  try {
+    let result;
+    if (cfg.mode === 'demo') {
+      result = await demoInference(text);
+    } else {
+      result = await backendInference(text);
+    }
+
+    removeTyping();
+    appendMsg('bot', result.message || 'Analysis complete. See verdict below.');
+    appendVerdict(result);
+
+  } catch (err) {
+    removeTyping();
+    appendMsg('bot', '⚠ Error: ' + err.message);
+    toast(err.message);
+  }
+
+  busy = false;
+  document.getElementById('sendBtn').disabled = false;
+}
+
+/* ── Backend call ──────────────────────────────────────── */
+async function backendInference(text) {
+  const endpoint = cfg.url + cfg.path;
+  let res;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+  } catch (e) {
+    throw new Error(`Cannot reach ${endpoint}. Is your server running?`);
+  }
+
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Server error ${res.status}: ${body.slice(0,120)}`);
+  }
+
+  const data = await res.json();
+
+  /*
+   * Expected backend JSON shape (adapt as needed):
+   * {
+   *   label:       "REAL" | "FAKE",      // required
+   *   confidence:  85.3,                 // 0-100, required
+   *   prob_real:   85.3,                 // optional
+   *   prob_fake:   14.7,                 // optional
+   *   signals:     [{type:"pos"|"neg"|"neu", text:"..."}],  // optional
+   *   analysis:    "...",                // optional
+   *   message:     "...",               // optional bot message
+   * }
+   *
+   * Minimal shape from a simple Flask route:
+   * { "label": "FAKE", "confidence": 92.1 }
+   */
+  if (!data.label) throw new Error('Backend response missing "label" field.');
+
+  // normalize label
+  data.label = data.label.toUpperCase().includes('REAL') ? 'REAL'
+             : data.label.toUpperCase().includes('FAKE') ? 'FAKE'
+             : 'UNCERTAIN';
+
+  if (typeof data.confidence !== 'number') data.confidence = 75;
+  if (!data.prob_fake && !data.prob_real) {
+    data.prob_fake = data.label === 'FAKE' ? data.confidence : 100 - data.confidence;
+    data.prob_real = data.label === 'REAL' ? data.confidence : 100 - data.confidence;
+  }
+  if (!data.message) data.message = `BERT model classified this as ${data.label} with ${Math.round(data.confidence)}% confidence.`;
+
+  return data;
+}
+
+/* ── Demo inference (Claude API fallback) ──────────────── */
+async function demoInference(text) {
+  const apiKey = sessionStorage.getItem('anthApiKey');
+  if (!apiKey) {
+    // ask for key
+    const key = prompt('Demo mode: Enter your Anthropic API key to continue (stored in session only):');
+    if (!key || !key.startsWith('sk-')) throw new Error('Valid Anthropic API key required for demo mode.');
+    sessionStorage.setItem('anthApiKey', key);
+    return demoInference(text);
+  }
+
+  const SYS = `You are VERITY, a BERT-based fake news classifier (BertForSequenceClassification, bert-base-uncased, 
+labels: 0=Fake, 1=Real, max_length=256, 3 epochs, AdamW lr=2e-5).
+Analyze the user's text and respond ONLY with a valid JSON object — no markdown, no extra text:
+{
+  "label": "REAL" | "FAKE" | "UNCERTAIN",
+  "confidence": <number 0-100>,
+  "prob_real": <number 0-100>,
+  "prob_fake": <number 0-100>,
+  "message": "<1-sentence bot message>",
+  "analysis": "<2-3 sentence linguistic analysis>",
+  "signals": [
+    {"type": "pos"|"neg"|"neu", "text": "<short signal label>"}
+  ]
+}
+prob_real + prob_fake must sum to 100. Use linguistic patterns, source credibility, 
+emotional language, factual consistency, and common misinformation indicators.`;
+
+  const resp = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({
+      model: 'claude-sonnet-4-20250514',
+      max_tokens: 700,
+      system: SYS,
+      messages: [{ role:'user', content: text }]
+    })
+  });
+
+  if (!resp.ok) {
+    const b = await resp.json();
+    throw new Error(b.error?.message || 'Anthropic API error');
+  }
+
+  const d = await resp.json();
+  const raw = d.content[0].text.trim();
+
+  try {
+    const parsed = JSON.parse(raw);
+    parsed.label = parsed.label.toUpperCase().includes('REAL') ? 'REAL'
+                 : parsed.label.toUpperCase().includes('FAKE') ? 'FAKE'
+                 : 'UNCERTAIN';
+    return parsed;
+  } catch {
+    throw new Error('Could not parse model response. Please retry.');
+  }
+}
+</script>
+</body>
+</html>
